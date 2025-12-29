@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>AR Magic Frame | Gifting MVP</title>
+    
+    <!-- AR & Design Libraries -->
+    <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style>
+        body { margin: 0; overflow: hidden; font-family: -apple-system, sans-serif; background: #000; }
+        .hidden { display: none !important; }
+        #loading-screen {
+            position: fixed; inset: 0; background: #000; z-index: 9999;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; color: white;
+        }
+        canvas { width: 100% !important; height: 100% !important; }
+    </style>
+</head>
+<body>
+
+    <!-- 1. LOADING UI -->
+    <div id="loading-screen">
+        <div class="w-12 h-12 border-4 border-white border-t-transparent rounded-full animate-spin mb-4"></div>
+        <p class="text-lg font-medium tracking-wide">Preparing magic...</p>
+    </div>
+
+    <!-- 2. LOGIN PANEL -->
+    <div id="login-panel" class="hidden fixed inset-0 bg-white z-[10001] flex items-center justify-center p-6">
+        <div class="w-full max-w-sm">
+            <h1 class="text-3xl font-black mb-2 text-black">Admin Access</h1>
+            <p class="text-gray-500 mb-6">Enter password to manage AR gifts.</p>
+            <input type="password" id="adminPass" placeholder="Password" class="w-full p-4 border-2 border-gray-200 rounded-xl mb-4 outline-none focus:border-black transition-colors">
+            <button onclick="checkPassword()" class="w-full bg-black text-white py-4 rounded-xl font-bold shadow-lg active:scale-95 transition-transform">Login to Dashboard</button>
+        </div>
+    </div>
+
+    <!-- 3. ADMIN DASHBOARD -->
+    <div id="admin-panel" class="hidden fixed inset-0 bg-white z-[10000] p-6 overflow-y-auto">
+        <div class="max-w-md mx-auto">
+            <div class="flex justify-between items-center mb-8 pt-4">
+                <h1 class="text-2xl font-black">Cloud Dashboard</h1>
+                <button onclick="window.location.href='?'" class="text-xs font-bold bg-gray-100 px-4 py-2 rounded-full uppercase">Logout</button>
+            </div>
+            
+            <div class="space-y-6 bg-gray-50 p-6 rounded-3xl border border-gray-100">
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 mb-2 uppercase tracking-widest">1. Photo Target (.mind)</label>
+                    <input type="file" id="mindInput" accept=".mind" class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-bold file:bg-black file:text-white">
+                </div>
+                
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 mb-2 uppercase tracking-widest">2. Overlay Video (.mp4)</label>
+                    <input type="file" id="videoInput" accept="video/mp4" class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-bold file:bg-black file:text-white">
+                </div>
+
+                <div id="upload-status" class="hidden text-center text-sm font-bold text-blue-600 animate-pulse">Syncing with Cloud...</div>
+
+                <button onclick="uploadAssets()" class="w-full bg-blue-600 text-white py-5 rounded-2xl font-black shadow-xl active:scale-95 transition-all">
+                    UPDATE LIVE GIFT
+                </button>
+            </div>
+            
+            <div class="mt-8 p-4 bg-blue-50 rounded-2xl border border-blue-100">
+                <p class="text-xs text-blue-800 leading-relaxed">
+                    <strong>Note:</strong> Updates are instant. Once uploaded, any customer opening the main link will see the new AR experience.
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 4. CUSTOMER AR VIEW -->
+    <div id="customer-view" class="w-full h-full">
+        <div id="scan-indicator" class="fixed bottom-12 left-0 right-0 z-[100] flex justify-center pointer-events-none opacity-0 transition-opacity duration-500">
+            <div class="bg-black/40 backdrop-blur-xl text-white px-8 py-3 rounded-full text-xs font-bold uppercase tracking-widest border border-white/10">
+                Point at photo frame
+            </div>
+        </div>
+
+        <a-scene id="arScene" embedded color-space="sRGB" renderer="colorManagement: true, physicallyCorrectLights" vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+            <a-assets id="arAssets"></a-assets>
+            <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+        </a-scene>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
+        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+
+        // Global Env Variables (Assuming these are available in your deploy environment)
+        const firebaseConfig = JSON.parse(window.__firebase_config || '{}');
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        const appId = window.__app_id || 'ar-gifting-v1';
+        
+        const ADMIN_PASSWORD = "admin123"; // Change this password
+        
+        const urlParams = new URLSearchParams(window.location.search);
+        const isAdminMode = urlParams.get('admin') === 'true';
+        
+        const loadingScreen = document.getElementById('loading-screen');
+        const adminPanel = document.getElementById('admin-panel');
+        const loginPanel = document.getElementById('login-panel');
+        const scanIndicator = document.getElementById('scan-indicator');
+
+        // Initial Auth
+        async function start() {
+            try {
+                await signInAnonymously(auth);
+                if (isAdminMode) {
+                    loadingScreen.classList.add('hidden');
+                    loginPanel.classList.remove('hidden');
+                } else {
+                    loadCloudData();
+                }
+            } catch (err) {
+                loadingScreen.innerHTML = `<p class="p-6 text-center">Connection Error. Please refresh.</p>`;
+            }
+        }
+
+        // Admin Auth
+        window.checkPassword = () => {
+            const val = document.getElementById('adminPass').value;
+            if (val === ADMIN_PASSWORD) {
+                loginPanel.classList.add('hidden');
+                adminPanel.classList.remove('hidden');
+            } else {
+                alert("Incorrect Password");
+            }
+        };
+
+        // Cloud Upload
+        window.uploadAssets = async () => {
+            const mind = document.getElementById('mindInput').files[0];
+            const video = document.getElementById('videoInput').files[0];
+            const status = document.getElementById('upload-status');
+
+            if (!mind || !video) return alert("Please select both .mind and .mp4 files");
+
+            status.classList.remove('hidden');
+
+            const toBase64 = (f) => new Promise(r => {
+                const reader = new FileReader();
+                reader.onload = () => r(reader.result);
+                reader.readAsDataURL(f);
+            });
+
+            const mBase64 = await toBase64(mind);
+            const vBase64 = await toBase64(video);
+
+            try {
+                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gift_config'), {
+                    mind: mBase64,
+                    video: vBase64,
+                    ts: Date.now()
+                });
+                alert("Update Complete! Redirecting to viewer...");
+                window.location.href = window.location.pathname;
+            } catch (e) {
+                alert("Storage full or connection failed. Try smaller files.");
+                status.classList.add('hidden');
+            }
+        };
+
+        // Customer Logic
+        function loadCloudData() {
+            onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'gift_config'), (snap) => {
+                const data = snap.data();
+                if (data) {
+                    initAR(data.mind, data.video);
+                } else {
+                    loadingScreen.innerHTML = `<p class="p-6 text-center text-gray-400 italic">This gift hasn't been set up yet.</p>`;
+                }
+            });
+        }
+
+        function initAR(mindSrc, videoSrc) {
+            const scene = document.getElementById('arScene');
+            const assets = document.getElementById('arAssets');
+
+            scene.setAttribute('mindar-image', `imageTargetSrc: ${mindSrc}; autoStart: true; uiLoading: no; uiError: no; uiScanning: no;`);
+
+            const v = document.createElement('video');
+            v.id = 'targetVideo';
+            v.src = videoSrc;
+            v.loop = true;
+            v.crossOrigin = "anonymous";
+            v.setAttribute('playsinline', '');
+            v.setAttribute('webkit-playsinline', '');
+            assets.appendChild(v);
+
+            const anchor = document.createElement('a-entity');
+            anchor.setAttribute('mindar-image-target', 'targetIndex: 0');
+            
+            const vidPlane = document.createElement('a-video');
+            vidPlane.setAttribute('src', '#targetVideo');
+            vidPlane.setAttribute('position', '0 0 0');
+            vidPlane.setAttribute('height', '0.7'); 
+            vidPlane.setAttribute('width', '1');
+
+            anchor.appendChild(vidPlane);
+            scene.appendChild(anchor);
+
+            anchor.addEventListener('targetFound', () => {
+                v.play();
+                scanIndicator.classList.add('opacity-0');
+            });
+            anchor.addEventListener('targetLost', () => {
+                v.pause();
+                scanIndicator.classList.remove('opacity-0');
+            });
+            scene.addEventListener('arReady', () => {
+                loadingScreen.classList.add('hidden');
+                scanIndicator.classList.remove('opacity-0');
+            });
+        }
+
+        start();
+    </script>
+</body>
+</html>
